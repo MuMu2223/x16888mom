@@ -15,6 +15,8 @@ import { PaymentFlowService } from "@/server/payment/flow-service";
 import { paymentRepository } from "@/server/payment/repository";
 import { createSupplierOrder } from "@/server/supplier/purchase";
 import { processSupplierOrder } from "@/server/supplier/process";
+import { packageFromSkuContent } from "@/server/access/openmarket";
+import { revokeOrderAccessLink } from "@/server/access/order-access";
 
 type OrderStatus = "PENDING" | "PAID" | "DELIVERED" | "CLOSED" | "FAILED";
 type DeliveryStatus = "NOT_DELIVERED" | "DELIVERING" | "DELIVERED" | "FAILED";
@@ -47,10 +49,10 @@ async function internalOnGetAdminOrders(input?: { query?: string; status?: Order
   }
   const where = conditions.length ? and(...conditions) : undefined;
   const [orders, totalRows] = await Promise.all([
-    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
+    db.select({ id: order.id, orderNo: order.orderNo, productName: order.productNameSnapshot, quantity: order.quantity, amount: order.amount, currency: order.currency, contactType: order.contactType, contactValue: order.contactValue, paymentProvider: order.paymentProvider, paymentProviderNameSnapshot: order.paymentProviderNameSnapshot, paymentChannel: order.paymentChannel, status: order.status, paymentStatus: order.paymentStatus, deliveryType: order.deliveryTypeSnapshot, deliveryStatus: order.deliveryStatus, createdAt: order.createdAt, paidAt: order.paidAt, deliveredAt: order.deliveredAt, fixedDeliveryContentSnapshot: order.fixedDeliveryContentSnapshot }).from(order).where(where).orderBy(desc(order.createdAt), desc(order.id)).limit(pageSize).offset((page - 1) * pageSize),
     db.select({ value: count() }).from(order).where(where),
   ]);
-  return { orders: orders.map((record) => ({ ...record, amount: formatMinor(record.amount, isCurrencyCode(record.currency) ? record.currency : "CNY") })), total: totalRows[0]?.value ?? 0, page, pageSize };
+  return { orders: orders.map((record) => { const { fixedDeliveryContentSnapshot, ...rest } = record; return { ...rest, hasAccessLink: packageFromSkuContent(fixedDeliveryContentSnapshot) !== null, amount: formatMinor(rest.amount, isCurrencyCode(rest.currency) ? rest.currency : "CNY") }; }), total: totalRows[0]?.value ?? 0, page, pageSize };
 }
 
 async function internalOnGetAdminOrderDetail(input: { orderId: number }) {
@@ -199,6 +201,20 @@ async function internalOnRecordManualDelivery(input: { orderId: number; content:
   return { ...record, deliveryStatus: input.failed ? "FAILED" as const : "DELIVERED" as const };
 }
 
+/**
+ * 撤销该订单的 OpenMarket 授权链接（退款 / 停用）。
+ * 撤销是真删除：OpenMarket 侧 GET ref 变 404，旧 join token 立即失效。
+ * 不改订单状态 —— 交付快照是不可变历史，链接本身已经死了；需要关单走既有关单动作。
+ */
+async function internalOnRevokeAdminOrderAccess(input: { orderId: number }) {
+  const { database, db } = requireAdmin();
+  const [record] = await db.select({ id: order.id, orderNo: order.orderNo }).from(order).where(eq(order.id, input.orderId)).limit(1);
+  if (!record) appError("ORDER_NOT_FOUND");
+  const result = await revokeOrderAccessLink(database, record.orderNo);
+  if (!result.isAccessLink) appError("ORDER_DELIVERY_TYPE_INVALID");
+  return { orderNo: record.orderNo, packageId: result.packageId, revoked: result.revoked };
+}
+
 export const onGetAdminOrders = telefuncAction(internalOnGetAdminOrders);
 export const onGetAdminOrderDetail = telefuncAction(internalOnGetAdminOrderDetail);
 export const onCloseAdminOrder = telefuncAction(internalOnCloseAdminOrder);
@@ -208,3 +224,4 @@ export const onCloseAllPendingAdminOrders = telefuncAction(internalOnCloseAllPen
 export const onReplenishAdminOrder = telefuncAction(internalOnReplenishAdminOrder);
 export const onRetryAutomaticDelivery = telefuncAction(internalOnRetryAutomaticDelivery);
 export const onRecordManualDelivery = telefuncAction(internalOnRecordManualDelivery);
+export const onRevokeAdminOrderAccess = telefuncAction(internalOnRevokeAdminOrderAccess);

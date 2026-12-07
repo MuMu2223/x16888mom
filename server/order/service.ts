@@ -21,6 +21,7 @@ import type { PaymentProviderKind } from "@/server/payment/registry";
 import { createSupplierOrder } from "@/server/supplier/purchase";
 import { processSupplierOrder } from "@/server/supplier/process";
 import { assertSupplierSkuOrderable } from "@/server/supplier/eligibility";
+import { createAccessLink, parseSkuContent } from "@/server/access/openmarket";
 
 
 const DELIVERY_LEASE_MS = 5 * 60 * 1000;
@@ -318,9 +319,25 @@ async function claimAutomaticDelivery(database: D1Database, orderId: number, tok
   }
 }
 
+/**
+ * 固定内容交付：SKU 内容写 `openmarket:<packageId>` 或 `openmarket:<packageId>|<天>` 时，
+ * 改为向 OpenMarket 申请邀请链接。
+ * ref 用 orderNo —— 交付有 cron 重试，同 ref 幂等，重试不会多发链接。
+ * 续期用同一个 ref 再调一次 createAccessLink，URL 不变、只延有效期。
+ */
+async function fixedCardContents(orderNo: string, raw: string | null): Promise<string[]> {
+  const content = (raw || "").trim();
+  if (!content) fail("FIXED_DELIVERY_CONTENT_MISSING");
+  const parsed = parseSkuContent(content);
+  if (!parsed) return [content];
+  const until = parsed.days > 0 ? new Date(Date.now() + parsed.days * 86400000).toISOString() : null;
+  const link = await createAccessLink(orderNo, until, parsed.pkg);
+  return ["邀请链接：" + link.url, until ? "有效期至：" + until.slice(0, 10) : "有效期：永久"];
+}
+
 export async function deliverPaidOrder(database: D1Database, orderId: number): Promise<DeliveryResult> {
   const db = createDrizzleDb(database);
-  const [record] = await db.select({ id: order.id, productId: order.productId, productSkuId: order.productSkuId, quantity: order.quantity, paymentStatus: order.paymentStatus, deliveryStatus: order.deliveryStatus, fulfillmentSource: order.fulfillmentSourceSnapshot, deliveryType: order.deliveryTypeSnapshot, fixedDeliveryContent: order.fixedDeliveryContentSnapshot }).from(order).where(eq(order.id, orderId)).limit(1);
+  const [record] = await db.select({ id: order.id, orderNo: order.orderNo, productId: order.productId, productSkuId: order.productSkuId, quantity: order.quantity, paymentStatus: order.paymentStatus, deliveryStatus: order.deliveryStatus, fulfillmentSource: order.fulfillmentSourceSnapshot, deliveryType: order.deliveryTypeSnapshot, fixedDeliveryContent: order.fixedDeliveryContentSnapshot }).from(order).where(eq(order.id, orderId)).limit(1);
   if (!record) fail("ORDER_NOT_FOUND");
   if (record.paymentStatus !== "PAID") fail("ORDER_NOT_PAID");
   if (record.deliveryStatus === "DELIVERED") return { status: "DELIVERED" };
@@ -334,7 +351,7 @@ export async function deliverPaidOrder(database: D1Database, orderId: number): P
   const deliveryType = record.deliveryType === "FIXED_CARD" ? "FIXED_CARD" as const : "CARD" as const;
   try {
     const contents = record.deliveryType === "FIXED_CARD"
-      ? (record.fixedDeliveryContent?.trim() ? [record.fixedDeliveryContent.trim()] : fail("FIXED_DELIVERY_CONTENT_MISSING"))
+      ? await fixedCardContents(record.orderNo, record.fixedDeliveryContent)
       : (record.productSkuId === null ? fail("PRODUCT_SKU_NOT_AVAILABLE") : (await allocateCardsForPaidOrder(database, orderId, record.quantity, record.productSkuId)).map((item) => item.content));
     const completedAt = Date.now();
     await database.batch([
