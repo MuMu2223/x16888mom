@@ -10,13 +10,38 @@ const DEFAULT_PACKAGE = "@mu_dingx/mu-e81w";
 /** SKU 固定内容写 `openmarket:<packageId>` 即启用外部授权交付 */
 export const SKU_PREFIX = "openmarket:";
 
-type OmEnv = { OPENMARKET_KEY?: string; OPENMARKET_PKG?: string };
+type OmEnv = {
+  /** 旧的单包密钥，仅对它自己的包生效 */
+  OPENMARKET_KEY?: string;
+  /** 旧单包密钥对应的包 id */
+  OPENMARKET_PKG?: string;
+  /** 多包密钥映射（推荐）：JSON，形如 {"@scope/a":"omk_xxx","@scope/b":"omk_yyy"} */
+  OPENMARKET_KEYS?: string;
+};
 type OmError = { error?: { code?: string; message?: string } };
+
+/**
+ * 每个 Indicator 有自己独立的 access key（一把钥匙只能开它自己的包），
+ * 所以按包名查钥匙：OPENMARKET_KEYS(JSON 映射) 优先，查不到再退回旧的单密钥。
+ */
+function resolveKey(pkg: string, conf: OmEnv): string {
+  const raw = (conf.OPENMARKET_KEYS || "").trim();
+  if (raw.length > 0) {
+    let map: unknown;
+    try { map = JSON.parse(raw); } catch { throw new Error("OPENMARKET_KEYS_INVALID_JSON"); }
+    if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error("OPENMARKET_KEYS_INVALID_JSON");
+    const hit = (map as Record<string, unknown>)[pkg];
+    if (typeof hit === "string" && hit.trim().length > 0) return hit.trim();
+  }
+  const legacyPkg = conf.OPENMARKET_PKG || DEFAULT_PACKAGE;
+  if (conf.OPENMARKET_KEY && legacyPkg === pkg) return conf.OPENMARKET_KEY;
+  throw new Error("OPENMARKET_KEY_MISSING_FOR_PACKAGE");
+}
 
 function config(pkgOverride?: string) {
   const conf = env as unknown as OmEnv;
-  if (!conf.OPENMARKET_KEY) throw new Error("OPENMARKET_KEY_MISSING");
-  return { key: conf.OPENMARKET_KEY, pkg: pkgOverride || conf.OPENMARKET_PKG || DEFAULT_PACKAGE };
+  const pkg = pkgOverride || conf.OPENMARKET_PKG || DEFAULT_PACKAGE;
+  return { key: resolveKey(pkg, conf), pkg: pkg };
 }
 
 /** 默认授权有效期（天），SKU 内容里可用 `|30` 覆盖 */
