@@ -21,7 +21,7 @@ import type { PaymentProviderKind } from "@/server/payment/registry";
 import { createSupplierOrder } from "@/server/supplier/purchase";
 import { processSupplierOrder } from "@/server/supplier/process";
 import { assertSupplierSkuOrderable } from "@/server/supplier/eligibility";
-import { createAccessLink, parseSkuContent } from "@/server/access/openmarket";
+import { createAccessLink, splitSkuContent } from "@/server/access/openmarket";
 
 
 const DELIVERY_LEASE_MS = 5 * 60 * 1000;
@@ -328,11 +328,16 @@ async function claimAutomaticDelivery(database: D1Database, orderId: number, tok
 async function fixedCardContents(orderNo: string, raw: string | null): Promise<string[]> {
   const content = (raw || "").trim();
   if (!content) fail("FIXED_DELIVERY_CONTENT_MISSING");
-  const parsed = parseSkuContent(content);
+  const parsed = splitSkuContent(content);
   if (!parsed) return [content];
   const until = parsed.days > 0 ? new Date(Date.now() + parsed.days * 86400000).toISOString() : null;
   const link = await createAccessLink(orderNo, until, parsed.pkg);
-  return ["邀请链接：" + link.url, until ? "有效期至：" + until.slice(0, 10) : "有效期：永久"];
+  // 兑换码前的说明文案（如「先注册再兑换」模板）原样保留，再把配置串替换成真实邀请链接
+  const lines: string[] = [];
+  if (parsed.prefix) lines.push(parsed.prefix);
+  lines.push("邀请链接：" + link.url);
+  lines.push(until ? "有效期至：" + until.slice(0, 10) : "有效期：永久");
+  return lines;
 }
 
 export async function deliverPaidOrder(database: D1Database, orderId: number): Promise<DeliveryResult> {

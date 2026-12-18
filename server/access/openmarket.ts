@@ -49,25 +49,49 @@ export const DEFAULT_TTL_DAYS = 365;
 
 /** days = 0 表示买断（永久），否则为有效天数 */
 export type SkuContent = { pkg: string; days: number };
+/** prefix 是兑换码之前的说明文案（可为空），交付时要原样保留 */
+export type ParsedSkuContent = SkuContent & { prefix: string };
 
 /**
  * 解析 SKU 固定内容。
  *   openmarket:@mu_dingx/mu-e81w        → 包名 + 默认 365 天
  *   openmarket:@mu_dingx/mu-e81w|30     → 包名 + 30 天（月付订阅用这个）
+ * 兑换码可以出现在一段说明文案之后（行首），例如：
+ *   【重要提醒…】
+ *   —— 以下为您的兑换内容 ——
+ *   openmarket:@mu_dingx/mu-e81w|3
+ * 取最后一行行首的 openmarket: 标记，前面的文案作为 prefix 保留。
  */
-export function parseSkuContent(content: string | null | undefined): SkuContent | null {
+export function splitSkuContent(content: string | null | undefined): ParsedSkuContent | null {
   const value = (content || "").trim();
-  if (!value.startsWith(SKU_PREFIX)) return null;
-  const rest = value.slice(SKU_PREFIX.length);
-  const sep = rest.indexOf("|");
-  const pkg = (sep >= 0 ? rest.slice(0, sep) : rest).trim();
-  if (pkg.length === 0) return null;
-  if (sep < 0) return { pkg: pkg, days: DEFAULT_TTL_DAYS };
-  const tail = rest.slice(sep + 1).trim().toLowerCase();
-  // 0 / forever / 永久 -> 买断，until 传 null
-  if (tail === "0" || tail === "forever" || tail === "永久") return { pkg: pkg, days: 0 };
-  const daysRaw = Number(tail);
-  return { pkg: pkg, days: Number.isFinite(daysRaw) && daysRaw > 0 ? Math.floor(daysRaw) : DEFAULT_TTL_DAYS };
+  if (value.length === 0) return null;
+  const idx = value.lastIndexOf(SKU_PREFIX);
+  if (idx < 0) return null;
+  const prefix = value.slice(0, idx);
+  // 标记必须位于行首（允许行首空白），避免正文里误出现 openmarket: 被当成配置
+  if (prefix.length > 0 && !/(^|\r?\n)[ \t]*$/.test(prefix)) return null;
+  const rest = value.slice(idx + SKU_PREFIX.length);
+  const lineEnd = rest.search(/\r?\n/);
+  const line = (lineEnd >= 0 ? rest.slice(0, lineEnd) : rest).trim();
+  const sep = line.indexOf("|");
+  const pkg = (sep >= 0 ? line.slice(0, sep) : line).trim();
+  if (pkg.length === 0 || /\s/.test(pkg)) return null;
+  let days = DEFAULT_TTL_DAYS;
+  if (sep >= 0) {
+    const tail = line.slice(sep + 1).trim().toLowerCase();
+    // 0 / forever / 永久 -> 买断，until 传 null
+    if (tail === "0" || tail === "forever" || tail === "永久") days = 0;
+    else {
+      const daysRaw = Number(tail);
+      days = Number.isFinite(daysRaw) && daysRaw > 0 ? Math.floor(daysRaw) : DEFAULT_TTL_DAYS;
+    }
+  }
+  return { pkg: pkg, days: days, prefix: prefix.trim() };
+}
+
+export function parseSkuContent(content: string | null | undefined): SkuContent | null {
+  const parsed = splitSkuContent(content);
+  return parsed ? { pkg: parsed.pkg, days: parsed.days } : null;
 }
 
 export function packageFromSkuContent(content: string | null | undefined): string | null {
